@@ -40,6 +40,19 @@ http://192.168.1.25:3000
 - Approval links expire after 15 minutes. Requests are rate limited
   to 5 per IP address per 10 minutes. Maximum 10 people in the room.
 
+## Making it reachable from the internet
+
+HTTPS is provided by a Cloudflare quick tunnel (no account needed).
+Use two Command Prompt windows, in this order:
+
+1. Start the tunnel: `cloudflared tunnel --url http://localhost:3000`
+   and copy the https address ending in trycloudflare.com
+2. Set BASE_URL in `.env` to that address (no trailing slash)
+3. Start the server: `node --env-file=.env server.js`
+
+The address changes every time the tunnel restarts, so BASE_URL and any
+links to the site must be updated each time.
+
 ## Current limitations
 
 - Everything is stored in memory. Restarting the server wipes pending
@@ -47,7 +60,9 @@ http://192.168.1.25:3000
 - Closing a tab is not the same as pressing Leave. Closing keeps the
   approval in the browser cookie for 24 hours. Leave cancels it.
 - Names are self-typed and not verified. Suitable for trusted groups only.
-- HTTPS is not set up yet. Do not expose this to the internet as it is.
+- Quick tunnel addresses are temporary. A permanent address needs a
+  named tunnel or another setup.
+- The server must stay running on a computer that is awake and online.
 
 ## Licence
 
