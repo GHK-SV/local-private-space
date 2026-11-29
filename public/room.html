@@ -21,9 +21,9 @@
 <script>
 if (window.parent !== window) window.parent.postMessage('lps-ready', '*');
 const $ = id => document.getElementById(id);
-const sid = (document.cookie.match(/(?:^|; )sid=([^;]+)/) || [])[1];
+const sid = localStorage.getItem('sid');
 if (!sid) location.href = '/';
-const clearCookie = () => { document.cookie = 'sid=; path=/; max-age=0'; };
+const clearSid = () => localStorage.removeItem('sid');
 let ws, leaving = false;
 
 function connect() {
@@ -41,9 +41,14 @@ function connect() {
         $('log').prepend(d);
       }
     }
-    else if (m.type === 'invalid') { clearCookie(); location.href = '/'; }
+    else if (m.type === 'invalid') {
+      leaving = true;
+      clearSid();
+      $('me').textContent = 'Your approval is no longer valid. Returning to the start page…';
+      setTimeout(() => { location.href = '/'; }, 3000);
+    }
     else if (m.type === 'full') { leaving = true; $('me').textContent = 'The room is full (10 people). Try again later.'; }
-    else if (m.type === 'left') { leaving = true; clearCookie(); location.href = '/'; }
+    else if (m.type === 'left') { leaving = true; clearSid(); location.href = '/'; }
   };
   ws.onclose = () => {
     if (!leaving) { $('me').textContent = 'Connection lost, reconnecting…'; setTimeout(connect, 2000); }
