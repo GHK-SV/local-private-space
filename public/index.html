@@ -18,7 +18,7 @@
 <p id="status"></p>
 <script>
 if (window.parent !== window) window.parent.postMessage('lps-ready', '*');
-if (/(?:^|; )sid=/.test(document.cookie)) location.href = '/room.html';
+if (localStorage.getItem('sid')) { console.log('[lps] sid found, going to room'); location.href = '/room.html'; }
 const $ = id => document.getElementById(id);
 const makeRid = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
 let ws, waiting = !!localStorage.getItem('rid');
@@ -32,12 +32,14 @@ function reset(msg) {
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
   ws.onopen = () => {
+    console.log('[lps] connected, rid stored:', !!localStorage.getItem('rid'));
     $('go').disabled = waiting;
     const rid = localStorage.getItem('rid');
     if (rid) ws.send(JSON.stringify({ type: 'resume', rid }));
   };
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
+    console.log('[lps] message:', m.type);
     if (m.type === 'presence') {
       $('info').textContent = m.online.length
         ? 'The room is in use. Online now: ' + m.online.join(', ') + '. You can request to join.'
@@ -48,14 +50,15 @@ function connect() {
       $('go').disabled = true;
     } else if (m.type === 'approved') {
       localStorage.removeItem('rid');
-      document.cookie = 'sid=' + m.sid + '; path=/; SameSite=Strict; max-age=86400';
+      localStorage.setItem('sid', m.sid);
+      console.log('[lps] approved, sid saved:', !!localStorage.getItem('sid'));
       location.href = '/room.html';
     } else if (m.type === 'denied') reset('Your request was denied.');
     else if (m.type === 'expired') reset('Your request expired. You can try again.');
-    else if (m.type === 'none') reset('');
+    else if (m.type === 'none') reset('The server has no record of your request. Please request again.');
     else if (m.type === 'error') reset(m.message);
   };
-  ws.onclose = () => { $('go').disabled = true; $('status').textContent = 'Reconnecting…'; setTimeout(connect, 2000); };
+  ws.onclose = () => { console.log('[lps] connection closed'); $('go').disabled = true; $('status').textContent = 'Reconnecting…'; setTimeout(connect, 2000); };
 }
 
 $('go').onclick = () => {
