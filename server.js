@@ -10,6 +10,40 @@ const MAX_PEOPLE = 10;
 const REQUEST_TTL = 15 * 60 * 1000; // approval links expire after 15 min
 const GRACE = 10 * 1000;            // 10 s grace so a refresh isn't "left + joined"
 
+const RATE_MAX = 5;                 // max access requests per IP...
+const RATE_WINDOW = 10 * 60 * 1000; // ...per 10 minutes
+const hits = new Map();             // ip -> [timestamps]
+
+const mailer = nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT || 465),
+  secure: Number(process.env.SMTP_PORT || 465) === 465,
+  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+});
+mailer.verify()
+  .then(() => console.log('Email: connected to SMTP server'))
+  .catch(err => console.log('Email: NOT working:', err.message));
+
+function rateLimited(ip) {
+  const now = Date.now();
+  const list = (hits.get(ip) || []).filter(t => now - t < RATE_WINDOW);
+  if (list.length >= RATE_MAX) { hits.set(ip, list); return true; }
+  list.push(now);
+  hits.set(ip, list);
+  return false;
+}
+
+function emailModerator(name, ip, link) {
+  return mailer.sendMail({
+    from: process.env.SMTP_USER,
+    to: process.env.MODERATOR_EMAIL,
+    subject: `Access request from ${name}`,
+    text: `${name} wants to join.\nIP: ${ip}\nTime: ${new Date().toLocaleString()}\n\nDecide here (valid 15 minutes):\n${link}`,
+    html: `<p><b>${esc(name)}</b> wants to join.</p>
+           <p>IP: ${esc(ip)}<br>Time: ${esc(new Date().toLocaleString())}</p>
+           <p><a href="${link}">Open to approve or deny</a> (valid 15 minutes)</p>`
+  });
+}
 const app = express();
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
@@ -89,11 +123,22 @@ function handleRequest(ws, m) {
   const name = String(m.name || '').trim().slice(0, 30);
   if (!name) return send(ws, { type: 'error', message: 'Please enter a name.' });
   if (present.size >= MAX_PEOPLE) return send(ws, { type: 'error', message: 'The room is full (10 people).' });
+  //if (ws.pendingToken) return;
+  //const t = newToken();
+  //pending.set(t, { name, ws, ip: ws.ip, time: Date.now() });
+  //ws.pendingToken = t;
+  //console.log(`\nAccess request from "${name}" (${ws.ip})\nOpen this to decide: ${BASE_URL}/decide/${t}\n`);
+  //send(ws, { type: 'waiting' });
   if (ws.pendingToken) return;
+  if (rateLimited(ws.ip)) return send(ws, { type: 'error', message: 'Too many requests. Please try again later.' });
   const t = newToken();
+  const link = `${BASE_URL}/decide/${t}`;
   pending.set(t, { name, ws, ip: ws.ip, time: Date.now() });
   ws.pendingToken = t;
-  console.log(`\nAccess request from "${name}" (${ws.ip})\nOpen this to decide: ${BASE_URL}/decide/${t}\n`);
+  console.log(`\nAccess request from "${name}" (${ws.ip})\nDecide link: ${link}\n`);
+  emailModerator(name, ws.ip, link)
+    .then(() => console.log('Email sent to moderator'))
+    .catch(err => console.log('Email FAILED:', err.message));
   send(ws, { type: 'waiting' });
 }
 
