@@ -19,28 +19,51 @@
 <script>
 if (/(?:^|; )sid=/.test(document.cookie)) location.href = '/room.html';
 const $ = id => document.getElementById(id);
-const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+const makeRid = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+let ws, waiting = !!localStorage.getItem('rid');
+$('go').disabled = true;
 
-function reset(msg) { $('status').textContent = msg; $('go').disabled = false; }
+function reset(msg) {
+  localStorage.removeItem('rid'); waiting = false;
+  $('status').textContent = msg; $('go').disabled = false;
+}
 
-ws.onmessage = e => {
-  const m = JSON.parse(e.data);
-  if (m.type === 'presence') {
-    $('info').textContent = m.online.length
-      ? 'The room is in use. Online now: ' + m.online.join(', ') + '. You can request to join.'
-      : 'The room is empty.';
-  } else if (m.type === 'waiting') {
-    $('status').textContent = 'Waiting for the moderator to approve…';
-    $('go').disabled = true;
-  } else if (m.type === 'approved') {
-    document.cookie = 'sid=' + m.sid + '; path=/; SameSite=Strict; max-age=86400';
-    location.href = '/room.html';
-  } else if (m.type === 'denied') reset('Your request was denied.');
-  else if (m.type === 'expired') reset('Your request expired. You can try again.');
-  else if (m.type === 'error') reset(m.message);
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onopen = () => {
+    $('go').disabled = waiting;
+    const rid = localStorage.getItem('rid');
+    if (rid) ws.send(JSON.stringify({ type: 'resume', rid }));
+  };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'presence') {
+      $('info').textContent = m.online.length
+        ? 'The room is in use. Online now: ' + m.online.join(', ') + '. You can request to join.'
+        : 'The room is empty.';
+    } else if (m.type === 'waiting') {
+      waiting = true;
+      $('status').textContent = 'Waiting for the moderator to approve…';
+      $('go').disabled = true;
+    } else if (m.type === 'approved') {
+      localStorage.removeItem('rid');
+      document.cookie = 'sid=' + m.sid + '; path=/; SameSite=Strict; max-age=86400';
+      location.href = '/room.html';
+    } else if (m.type === 'denied') reset('Your request was denied.');
+    else if (m.type === 'expired') reset('Your request expired. You can try again.');
+    else if (m.type === 'none') reset('');
+    else if (m.type === 'error') reset(m.message);
+  };
+  ws.onclose = () => { $('go').disabled = true; $('status').textContent = 'Reconnecting…'; setTimeout(connect, 2000); };
+}
+
+$('go').onclick = () => {
+  const rid = makeRid();
+  localStorage.setItem('rid', rid);
+  waiting = true;
+  ws.send(JSON.stringify({ type: 'request', name: $('name').value, rid }));
 };
-ws.onclose = () => { $('go').disabled = true; $('status').textContent = 'Connection lost. Reload the page.'; };
-$('go').onclick = () => ws.send(JSON.stringify({ type: 'request', name: $('name').value }));
+connect();
 </script>
 </body>
 </html>
