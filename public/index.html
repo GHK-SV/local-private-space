@@ -17,6 +17,7 @@
 <button id="go">Request access</button>
 <p id="status"></p>
 <script>
+if (window.parent !== window) window.parent.postMessage('lps-ready', '*');
 if (/(?:^|; )sid=/.test(document.cookie)) location.href = '/room.html';
 const $ = id => document.getElementById(id);
 const makeRid = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
