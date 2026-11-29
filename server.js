@@ -90,6 +90,8 @@ app.post('/approve/:token', (req, res) => {
   pending.delete(req.params.token);
   const sid = newToken();
   sessions.set(sid, { name: p.name });
+  // test line
+  console.log('APPROVED', p.name, '| visitor connected:', !!p.ws);
   deliver(p, { type: 'approved', sid });
   res.send(page(`<h2>Approved: ${esc(p.name)}</h2>`));
 });
@@ -146,6 +148,8 @@ function handleRequest(ws, m) {
 function handleResume(ws, m) {
   const rid = String(m.rid || '');
   const o = outcomes.get(rid);
+  //test line B:
+  console.log('RESUME | stored decision found:', !!o);
   if (o) { outcomes.delete(rid); return send(ws, o.msg); }
   for (const [t, p] of pending) {
     if (p.rid === rid) { p.ws = ws; ws.pendingToken = t; return send(ws, { type: 'waiting' }); }
@@ -154,6 +158,8 @@ function handleResume(ws, m) {
 }
 
 function handleJoin(ws, m) {
+  //test line C
+  console.log('JOIN | session known to server:', sessions.has(m.sid));
   const s = sessions.get(m.sid);
   if (!s) return send(ws, { type: 'invalid' });
   let p = present.get(m.sid);
