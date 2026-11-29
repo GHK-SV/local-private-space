@@ -9,7 +9,6 @@ const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
 const MAX_PEOPLE = 10;
 const REQUEST_TTL = 15 * 60 * 1000; // approval links expire after 15 min
 const GRACE = 10 * 1000;            // 10 s grace so a refresh isn't "left + joined"
-
 const RATE_MAX = 5;                 // max access requests per IP...
 const RATE_WINDOW = 10 * 60 * 1000; // ...per 10 minutes
 const hits = new Map();             // ip -> [timestamps]
@@ -23,6 +22,31 @@ const mailer = nodemailer.createTransport({
 mailer.verify()
   .then(() => console.log('Email: connected to SMTP server'))
   .catch(err => console.log('Email: NOT working:', err.message));
+
+const app = express();
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server });
+
+const pending = new Map();  // token -> { name, ws, ip, time, rid }
+const sessions = new Map(); // sid -> { name }   (approved people)
+const present = new Map();  // sid -> { name, sockets, timer }   (currently in the room)
+const outcomes = new Map(); // rid -> { msg, time }  decisions made while the visitor was disconnected
+
+const newToken = () => crypto.randomBytes(24).toString('hex');
+const esc = s => String(s).replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const page = body => `<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<body style="font-family:sans-serif;max-width:480px;margin:40px auto;padding:0 16px">${body}</body>`;
+
+function send(ws, obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+function broadcast(obj) { wss.clients.forEach(c => send(c, obj)); }
+const onlineNames = () => [...present.values()].map(p => p.name);
+
+function deliver(p, msg) {
+  if (p.ws) { p.ws.pendingToken = null; send(p.ws, msg); }
+  else outcomes.set(p.rid, { msg, time: Date.now() });
+}
 
 function rateLimited(ip) {
   const now = Date.now();
@@ -44,24 +68,6 @@ function emailModerator(name, ip, link) {
            <p><a href="${link}">Open to approve or deny</a> (valid 15 minutes)</p>`
   });
 }
-const app = express();
-const server = http.createServer(app);
-const wss = new WebSocketServer({ server });
-
-const pending = new Map();  // token -> { name, ws, ip, time }
-const sessions = new Map(); // sid -> { name }   (approved people)
-const present = new Map();  // sid -> { name, sockets, timer }   (currently in the room)
-
-const newToken = () => crypto.randomBytes(24).toString('hex');
-const esc = s => String(s).replace(/[&<>"']/g, c =>
-  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const page = body => `<!doctype html><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<body style="font-family:sans-serif;max-width:480px;margin:40px auto;padding:0 16px">${body}</body>`;
-
-function send(ws, obj) { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); }
-function broadcast(obj) { wss.clients.forEach(c => send(c, obj)); }
-const onlineNames = () => [...present.values()].map(p => p.name);
 
 // ---------- moderator pages ----------
 // The link shows a page with buttons. Approving needs a click (POST), so
@@ -82,10 +88,9 @@ app.post('/approve/:token', (req, res) => {
   if (!p) return res.send(page('<h2>This link has expired or was already used.</h2>'));
   if (present.size >= MAX_PEOPLE) return res.send(page('<h2>The room is full (10 people).</h2>'));
   pending.delete(req.params.token);
-  p.ws.pendingToken = null;
   const sid = newToken();
   sessions.set(sid, { name: p.name });
-  send(p.ws, { type: 'approved', sid });
+  deliver(p, { type: 'approved', sid });
   res.send(page(`<h2>Approved: ${esc(p.name)}</h2>`));
 });
 
@@ -93,8 +98,7 @@ app.post('/deny/:token', (req, res) => {
   const p = pending.get(req.params.token);
   if (!p) return res.send(page('<h2>This link has expired or was already used.</h2>'));
   pending.delete(req.params.token);
-  p.ws.pendingToken = null;
-  send(p.ws, { type: 'denied' });
+  deliver(p, { type: 'denied' });
   res.send(page(`<h2>Denied: ${esc(p.name)}</h2>`));
 });
 
@@ -102,19 +106,20 @@ app.use(express.static('public'));
 
 // ---------- live connections ----------
 wss.on('connection', (ws, req) => {
-  ws.ip = req.socket.remoteAddress;
+  ws.ip = req.headers['cf-connecting-ip'] || req.socket.remoteAddress;
   send(ws, { type: 'presence', online: onlineNames() });
 
   ws.on('message', raw => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (m.type === 'request') handleRequest(ws, m);
+    else if (m.type === 'resume') handleResume(ws, m);
     else if (m.type === 'join') handleJoin(ws, m);
     else if (m.type === 'leave') handleLeave(ws);
   });
 
   ws.on('close', () => {
-    if (ws.pendingToken) pending.delete(ws.pendingToken);
+    if (ws.pendingToken) { const p = pending.get(ws.pendingToken); if (p) p.ws = null; }
     if (ws.sid) scheduleLeave(ws);
   });
 });
@@ -122,24 +127,30 @@ wss.on('connection', (ws, req) => {
 function handleRequest(ws, m) {
   const name = String(m.name || '').trim().slice(0, 30);
   if (!name) return send(ws, { type: 'error', message: 'Please enter a name.' });
+  const rid = String(m.rid || '').slice(0, 64);
+  if (!rid) return send(ws, { type: 'error', message: 'Please reload the page.' });
   if (present.size >= MAX_PEOPLE) return send(ws, { type: 'error', message: 'The room is full (10 people).' });
-  //if (ws.pendingToken) return;
-  //const t = newToken();
-  //pending.set(t, { name, ws, ip: ws.ip, time: Date.now() });
-  //ws.pendingToken = t;
-  //console.log(`\nAccess request from "${name}" (${ws.ip})\nOpen this to decide: ${BASE_URL}/decide/${t}\n`);
-  //send(ws, { type: 'waiting' });
   if (ws.pendingToken) return;
   if (rateLimited(ws.ip)) return send(ws, { type: 'error', message: 'Too many requests. Please try again later.' });
   const t = newToken();
   const link = `${BASE_URL}/decide/${t}`;
-  pending.set(t, { name, ws, ip: ws.ip, time: Date.now() });
+  pending.set(t, { name, ws, ip: ws.ip, time: Date.now(), rid });
   ws.pendingToken = t;
   console.log(`\nAccess request from "${name}" (${ws.ip})\nDecide link: ${link}\n`);
   emailModerator(name, ws.ip, link)
     .then(() => console.log('Email sent to moderator'))
     .catch(err => console.log('Email FAILED:', err.message));
   send(ws, { type: 'waiting' });
+}
+
+function handleResume(ws, m) {
+  const rid = String(m.rid || '');
+  const o = outcomes.get(rid);
+  if (o) { outcomes.delete(rid); return send(ws, o.msg); }
+  for (const [t, p] of pending) {
+    if (p.rid === rid) { p.ws = ws; ws.pendingToken = t; return send(ws, { type: 'waiting' }); }
+  }
+  send(ws, { type: 'none' });
 }
 
 function handleJoin(ws, m) {
@@ -193,10 +204,13 @@ setInterval(() => {
   for (const [t, p] of pending) {
     if (now - p.time > REQUEST_TTL) {
       pending.delete(t);
-      p.ws.pendingToken = null;
-      send(p.ws, { type: 'expired' });
+      if (p.ws) { p.ws.pendingToken = null; send(p.ws, { type: 'expired' }); }
     }
   }
+  for (const [rid, o] of outcomes) if (now - o.time > REQUEST_TTL) outcomes.delete(rid);
 }, 30000);
+
+// keep-alive so tunnels and proxies don't drop quiet connections
+setInterval(() => wss.clients.forEach(c => { if (c.readyState === 1) c.ping(); }), 25000);
 
 server.listen(PORT, () => console.log(`Running at ${BASE_URL}`));
