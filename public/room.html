@@ -19,6 +19,7 @@
 <div id="log"></div>
 <button id="leave">Leave</button>
 <script>
+if (window.parent !== window) window.parent.postMessage('lps-ready', '*');
 const $ = id => document.getElementById(id);
 const sid = (document.cookie.match(/(?:^|; )sid=([^;]+)/) || [])[1];
 if (!sid) location.href = '/';
