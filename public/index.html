@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local Private Space</title>
+<style>
+  body{font-family:sans-serif;max-width:420px;margin:60px auto;padding:0 16px}
+  input,button{font-size:1rem;padding:8px;margin:4px 0}
+  input{width:100%;box-sizing:border-box}
+</style>
+</head>
+<body>
+<h1>Local Private Space</h1>
+<p id="info">Connecting…</p>
+<input id="name" placeholder="Your name" maxlength="30">
+<button id="go">Request access</button>
+<p id="status"></p>
+<script>
+if (/(?:^|; )sid=/.test(document.cookie)) location.href = '/room.html';
+const $ = id => document.getElementById(id);
+const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+
+function reset(msg) { $('status').textContent = msg; $('go').disabled = false; }
+
+ws.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.type === 'presence') {
+    $('info').textContent = m.online.length
+      ? 'The room is in use. Online now: ' + m.online.join(', ') + '. You can request to join.'
+      : 'The room is empty.';
+  } else if (m.type === 'waiting') {
+    $('status').textContent = 'Waiting for the moderator to approve…';
+    $('go').disabled = true;
+  } else if (m.type === 'approved') {
+    document.cookie = 'sid=' + m.sid + '; path=/; SameSite=Strict; max-age=86400';
+    location.href = '/room.html';
+  } else if (m.type === 'denied') reset('Your request was denied.');
+  else if (m.type === 'expired') reset('Your request expired. You can try again.');
+  else if (m.type === 'error') reset(m.message);
+};
+ws.onclose = () => { $('go').disabled = true; $('status').textContent = 'Connection lost. Reload the page.'; };
+$('go').onclick = () => ws.send(JSON.stringify({ type: 'request', name: $('name').value }));
+</script>
+</body>
+</html>

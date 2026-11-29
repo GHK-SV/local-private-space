@@ -1,0 +1,25 @@
+{
+  "name": "local-private-space",
+  "version": "1.0.0",
+  "description": "This is one of the local landing pages for a first proof-of-concept to share ideas concepts files or content secure independent and confidential.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GHK-SV/local-private-space.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/GHK-SV/local-private-space/issues"
+  },
+  "homepage": "https://github.com/GHK-SV/local-private-space#readme",
+  "dependencies": {
+    "express": "^5.3.0",
+    "ws": "^8.23.1"
+  }
+}
